@@ -1,6 +1,7 @@
 """Dados, modelos do Orange e avaliação do Projeto Integrador da UEG."""
 
 from dataclasses import dataclass
+from functools import cache
 from io import StringIO
 from pathlib import Path
 
@@ -9,7 +10,7 @@ import pandas as pd
 from Orange.data import ContinuousVariable, Domain, Table
 from Orange.regression import LinearRegressionLearner, RandomForestRegressionLearner, TreeLearner
 from sklearn.metrics import mean_absolute_error, r2_score, root_mean_squared_error
-from sklearn.model_selection import KFold, train_test_split
+from sklearn.model_selection import GroupKFold, KFold, train_test_split
 
 
 DADOS = Path(__file__).resolve().parent / "dados"
@@ -44,10 +45,13 @@ OBRIGATORIOS = set(ATRIBUTOS) - {MEDIO}
 TESTE = "Treino e teste · 80/20"
 SIMPLES = "Validação cruzada · 5 divisões"
 ANINHADA = "Validação cruzada aninhada"
-METODOS = (TESTE, SIMPLES, ANINHADA)
+GEOGRAFICA = "Validação por município"
+TEMPORAL = "Validação temporal · 2024→2025"
+METODOS = (TESTE, SIMPLES, ANINHADA, GEOGRAFICA, TEMPORAL)
 MEDIA = "Média do treino"
 MEDIANA = "Mediana do treino"
 SELECAO = "Seleção interna"
+PERSISTENCIA = "Taxa dos anos finais no ano anterior"
 
 
 def importar_csv(conteudo):
@@ -156,6 +160,11 @@ def calcular_metricas(observadas, previstas):
 class Plano:
     amostra: pd.DataFrame
     divisoes: list
+    treino_temporal: pd.DataFrame | None = None
+
+    def separar(self, indices_treino, indices_teste):
+        origem = self.amostra if self.treino_temporal is None else self.treino_temporal
+        return origem.iloc[indices_treino], self.amostra.iloc[indices_teste]
 
 
 @dataclass
@@ -165,6 +174,20 @@ class Resultado:
     previsoes: pd.DataFrame
     selecao_interna: pd.DataFrame
     municipios_em_comum: int
+    coeficientes: dict
+
+
+def explicar_estimativa(resultado, codigo_modelo, codigo_escola):
+    linha = resultado.previsoes.loc[codigo_escola]
+    coeficientes = resultado.coeficientes[int(linha["divisao"])].get(codigo_modelo)
+    if coeficientes is None:
+        return None
+    intercepto, pesos = coeficientes
+    termos = [("Intercepto", 1.0, intercepto, intercepto)]
+    for nome, peso in zip(VARIAVEIS[codigo_modelo], pesos, strict=True):
+        entrada = float(linha[nome])
+        termos.append((nome, entrada, peso, entrada * peso))
+    return pd.DataFrame(termos, columns=["Entrada", "Valor", "Coeficiente", "Contribuição (p.p.)"])
 
 
 def particoes_academicas(cenario):
@@ -179,11 +202,53 @@ def particoes_academicas(cenario):
             for etapa in ("Treinamento", "Teste")}
 
 
+@cache
+def ler_historico(ano):
+    try:
+        caminho = DADOS / f"goias_{ano}.csv" if ano != 2025 else ORIGINAL
+        base = importar_csv(caminho.read_bytes())
+    except OSError as erro:
+        raise ValueError(f"Base de Goiás de {ano} indisponível. Extraia todos os arquivos do VETOR.") from erro
+    if set(base["ano"]) != {str(ano)}:
+        raise ValueError(f"A base histórica precisa conter apenas registros de {ano}.")
+    return base
+
+
+def formar_coorte(origem, destino):
+    historico = origem.dropna(subset=[INICIAL, ALVO]).rename(columns={ALVO: PERSISTENCIA})
+    historico = historico.join(destino[[ALVO]], how="inner")
+    elegiveis, _ = preparar(historico, COMPLETAS)
+    return elegiveis.join(historico[[PERSISTENCIA]]).sort_index()
+
+
+def planejar_temporal():
+    anterior = ler_historico(2024)
+    treino = formar_coorte(ler_historico(2023), anterior)
+    teste = formar_coorte(anterior, ler_historico(2025))
+    if (len(treino), len(teste)) != (790, 779):
+        raise ValueError("As coortes temporais divergem das bases acadêmicas de 2023 a 2025.")
+    return Plano(teste, [(np.arange(len(treino)), np.arange(len(teste)))], treino_temporal=treino)
+
+
+def dividir_municipios(amostra, quantidade):
+    grupos = amostra[MUNICIPIO]
+    if grupos.nunique() < quantidade:
+        raise ValueError(f"A divisão por município precisa de pelo menos {quantidade} municípios elegíveis.")
+    return list(GroupKFold(n_splits=quantidade).split(amostra, groups=grupos))
+
+
 def planejar(elegiveis, metodo, original, cenario):
     if metodo not in METODOS:
         raise ValueError("Escolha um método de avaliação válido.")
+    if metodo == TEMPORAL:
+        if not original or cenario != COMPLETAS:
+            raise ValueError("Use a base original da UEG e o cenário A para a validação temporal de 2025.")
+        return planejar_temporal()
     if len(elegiveis) < 10:
         raise ValueError("São necessárias pelo menos 10 escolas elegíveis para executar a avaliação.")
+    if metodo == GEOGRAFICA:
+        amostra = elegiveis.sort_index()
+        return Plano(amostra, dividir_municipios(amostra, 5))
     cruzada_historica = original and cenario == COMPLETAS and metodo == SIMPLES
     if original and (metodo == TESTE or cruzada_historica):
         particoes = particoes_academicas(cenario)
@@ -210,23 +275,35 @@ def planejar(elegiveis, metodo, original, cenario):
     return Plano(amostra, divisoes)
 
 
-def avaliar_divisao(treino, avaliacao, modelos, referencias):
-    if treino.index.intersection(avaliacao.index).size:
+def avaliar_divisao(treino, avaliacao, modelos, referencias, *, temporal=False, coeficientes=None):
+    if not temporal and treino.index.intersection(avaliacao.index).size:
         raise ValueError("A mesma escola aparece no treinamento e na avaliação da divisão.")
     previstos = {}
     for nome in referencias:
+        if nome == PERSISTENCIA:
+            previstos[nome] = avaliacao[PERSISTENCIA].to_numpy()
+            continue
         taxa = treino[ALVO].mean() if nome == MEDIA else treino[ALVO].median()
         previstos[nome] = np.full(len(avaliacao), taxa)
-    previstos.update({m: prever_linhas(ajustar(m, treino), m, avaliacao) for m in modelos})
+    for codigo in modelos:
+        modelo = ajustar(codigo, treino)
+        previstos[codigo] = prever_linhas(modelo, codigo, avaliacao)
+        if coeficientes is not None and codigo in ("M1", "M2", "M3"):
+            coeficientes[codigo] = (float(modelo.skl_model.intercept_), modelo.skl_model.coef_.copy())
     return previstos
 
 
-def selecionar_internamente(treino_externo, modelos, referencias, divisao):
+def selecionar_internamente(treino_externo, modelos, referencias, divisao, por_municipio=False):
     candidatos = [*referencias, *modelos]
     estimativas = {nome: np.empty(len(treino_externo)) for nome in candidatos}
     semente = 3026 + divisao
-    grupos = KFold(n_splits=4, shuffle=True, random_state=semente)
-    for indices_treino, indices_validacao in grupos.split(treino_externo):
+    if por_municipio:
+        grupos = dividir_municipios(treino_externo, 4)
+        registro = {"Divisão externa": divisao, "Agrupamento": "Município"}
+    else:
+        grupos = KFold(n_splits=4, shuffle=True, random_state=semente).split(treino_externo)
+        registro = {"Divisão externa": divisao, "Semente interna": semente}
+    for indices_treino, indices_validacao in grupos:
         treino = treino_externo.iloc[indices_treino]
         validacao = treino_externo.iloc[indices_validacao]
         previsoes = avaliar_divisao(treino, validacao, modelos, referencias)
@@ -236,7 +313,7 @@ def selecionar_internamente(treino_externo, modelos, referencias, divisao):
              for nome, valores in estimativas.items()}
     # A ordem dos candidatos é o critério de desempate do protocolo.
     vencedor = min(erros, key=erros.get)
-    return vencedor, {"Divisão externa": divisao, "Semente interna": semente, "Selecionado": vencedor, **erros}
+    return vencedor, {**registro, "Selecionado": vencedor, **erros}
 
 
 def tabela_de_metricas(previsoes, candidatos):
@@ -249,25 +326,36 @@ def executar_plano(plano, cenario, metodo, modelos):
     modelos = tuple(m for m in VARIAVEIS if m in modelos)
     if not modelos or (cenario == AMPLIADA and modelos != ("M2",)):
         raise ValueError("Selecione modelos compatíveis com o cenário.")
-    aninhada = metodo == ANINHADA
+    por_municipio = metodo == GEOGRAFICA
+    temporal = metodo == TEMPORAL
+    if temporal != (plano.treino_temporal is not None):
+        raise ValueError("A validação temporal exige partições de treino e teste de anos distintos.")
+    aninhada = metodo == ANINHADA or por_municipio
     referencias = [MEDIA, MEDIANA]
+    if temporal:
+        referencias.append(PERSISTENCIA)
     partes = []
     selecao = []
+    coeficientes = {}
     municipios_em_comum = 0
     for numero, (indices_treino, indices_teste) in enumerate(plano.divisoes, 1):
-        treino = plano.amostra.iloc[indices_treino]
-        teste = plano.amostra.iloc[indices_teste]
+        treino, teste = plano.separar(indices_treino, indices_teste)
+        em_comum = int(teste[MUNICIPIO].isin(treino[MUNICIPIO]).sum())
+        if por_municipio and em_comum:
+            raise ValueError("Um município da avaliação também apareceu no treino.")
         if aninhada:
-            vencedor, registro = selecionar_internamente(treino, modelos, referencias, numero)
+            vencedor, registro = selecionar_internamente(treino, modelos, referencias, numero, por_municipio)
             selecao.append(registro)
-        previstas = avaliar_divisao(treino, teste, modelos, referencias)
+        coeficientes[numero] = {}
+        previstas = avaliar_divisao(treino, teste, modelos, referencias,
+                                    temporal=temporal, coeficientes=coeficientes[numero])
         if aninhada:
             previstas[SELECAO] = previstas[vencedor]
-        colunas = ["escola", "municipio", MUNICIPIO, ALVO]
+        colunas = ["escola", "municipio", MUNICIPIO, ALVO, *ENTRADAS]
         partes.append(teste[colunas].assign(divisao=numero, **previstas))
-        municipios_em_comum += int(teste[MUNICIPIO].isin(treino[MUNICIPIO]).sum())
+        municipios_em_comum += em_comum
 
     previsoes = pd.concat(partes, verify_integrity=True)
     ranking = tabela_de_metricas(previsoes, modelos)
     comparadores = tabela_de_metricas(previsoes, referencias + ([SELECAO] if aninhada else []))
-    return Resultado(ranking, comparadores, previsoes, pd.DataFrame(selecao), municipios_em_comum)
+    return Resultado(ranking, comparadores, previsoes, pd.DataFrame(selecao), municipios_em_comum, coeficientes)

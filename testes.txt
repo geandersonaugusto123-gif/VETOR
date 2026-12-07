@@ -125,3 +125,14 @@ Mediana: MAE 1,408 p.p., RMSE 3,154 p.p. e R² −0,249.
 Os CSVs atualizados registram 25 linhas de métricas nos quatro protocolos e 1.047 previsões no cenário B.
 As seções anteriores deste registro descrevem o ensaio de navegador antes da inclusão dessa referência.
 O AppTest do Streamlit executou o cenário B e confirmou a exibição da mediana e das três métricas no painel de referências.
+
+REVISÃO DA APRESENTAÇÃO — BUSCA E VALIDAÇÕES COMPLEMENTARES
+Suíte Python: 19 aprovados. As partições e métricas dos quatro protocolos originais conferiram.
+No 80/20 de A, a soma dos termos do M3 reproduziu Mara Rosa (98,79%) e Jataí (99,13%).
+Por município: 850 escolas de 152 municípios, cada escola avaliada uma vez, com zero
+municípios em comum entre treino e avaliação em cada divisão. M5: RMSE de 3,493 p.p.
+Temporal: 790 escolas no treino 2023→2024 e 779 na avaliação com entradas de 2024 e alvos
+de 2025. M1: RMSE de 5,079 p.p. A referência histórica usa a taxa final de 2024 da escola.
+O AppTest do Streamlit executou os dois novos protocolos pelo bloco Avaliação.
+No navegador, busca por município, código e nome conferidas. A tela reproduziu as contas de
+Mara Rosa e Jataí, o teste original de A, a cruzada, a aninhada e os dois protocolos complementares.

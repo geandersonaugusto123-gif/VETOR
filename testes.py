@@ -275,6 +275,54 @@ class PesquisaTest(unittest.TestCase):
             self.assertEqual(a.previsoes.loc[codigo, motor.ALVO], observada)
             self.assertAlmostEqual(a.previsoes.loc[codigo, "M3"], estimada, places=4)
 
+    def test_explicacao_reproduz_as_estimativas_do_m3(self):
+        resultado = executar_avaliacao(self.base, motor.COMPLETAS, motor.TESTE, motor.VARIAVEIS)
+        for codigo, entradas, estimativa in (("52007120", [100, 1, 1, 0, 0], 98.7886),
+                                            ("52053253", [100, 0, 0, 1, 0], 99.1269)):
+            with self.subTest(codigo=codigo):
+                termos = motor.explicar_estimativa(resultado, "M3", codigo)
+                self.assertEqual(termos["Entrada"].tolist(), ["Intercepto", *motor.ENTRADAS])
+                self.assertEqual(termos["Valor"].tolist(), [1, *entradas])
+                self.assertAlmostEqual(termos["Coeficiente"].iloc[0], 43.464851634, places=6)
+                self.assertAlmostEqual(termos["Contribuição (p.p.)"].sum(),
+                                       resultado.previsoes.loc[codigo, "M3"], places=10)
+                self.assertAlmostEqual(termos["Contribuição (p.p.)"].sum(), estimativa, places=4)
+                self.assertIsNone(motor.explicar_estimativa(resultado, "M4", codigo))
+
+    def test_validacao_por_municipio_exclui_grupos_e_confere_resultados(self):
+        plano = plano_academico(self.base, motor.COMPLETAS, motor.GEOGRAFICA)
+        self.assertEqual(len(plano.divisoes), 5)
+        for indices in plano.divisoes:
+            treino, teste = plano.separar(*indices)
+            self.assertFalse(set(treino[motor.MUNICIPIO]) & set(teste[motor.MUNICIPIO]))
+            for tr, te in motor.dividir_municipios(treino, 4):
+                self.assertFalse(set(treino.iloc[tr][motor.MUNICIPIO]) & set(treino.iloc[te][motor.MUNICIPIO]))
+        resultado = motor.executar_plano(plano, motor.COMPLETAS, motor.GEOGRAFICA, motor.VARIAVEIS)
+        self.assertEqual((len(resultado.previsoes), resultado.previsoes[motor.MUNICIPIO].nunique()), (850, 152))
+        self.assertTrue(resultado.previsoes.index.is_unique)
+        self.assertEqual(resultado.municipios_em_comum, 0)
+        self.assertEqual(resultado.ranking.index[0], "M5")
+        self.assertAlmostEqual(resultado.ranking.loc["M5", "RMSE"], 3.493, places=3)
+        self.assertAlmostEqual(resultado.ranking.loc["M3", "RMSE"], 3.585, places=3)
+
+    def test_validacao_temporal_usa_as_entradas_do_ano_anterior(self):
+        elegiveis, _ = motor.preparar(self.base, motor.COMPLETAS)
+        for original, cenario in ((False, motor.COMPLETAS), (True, motor.AMPLIADA)):
+            with self.assertRaisesRegex(ValueError, "base original"):
+                motor.planejar(elegiveis, motor.TEMPORAL, original, cenario)
+        plano = plano_academico(self.base, motor.COMPLETAS, motor.TEMPORAL)
+        treino, teste = plano.separar(*plano.divisoes[0])
+        self.assertEqual((len(treino), len(teste), len(treino.index.intersection(teste.index))), (790, 779, 718))
+        base_2024 = motor.ler_historico(2024)
+        np.testing.assert_array_equal(treino[motor.INICIAL], motor.ler_historico(2023).loc[treino.index, motor.INICIAL])
+        np.testing.assert_array_equal(treino[motor.ALVO], base_2024.loc[treino.index, motor.ALVO])
+        np.testing.assert_array_equal(teste[motor.INICIAL], base_2024.loc[teste.index, motor.INICIAL])
+        np.testing.assert_array_equal(teste[motor.ALVO], self.base.loc[teste.index, motor.ALVO])
+        resultado = motor.executar_plano(plano, motor.COMPLETAS, motor.TEMPORAL, motor.VARIAVEIS)
+        self.assertEqual(resultado.ranking.index[0], "M1")
+        self.assertAlmostEqual(resultado.ranking.loc["M1", "RMSE"], 5.079, places=3)
+        np.testing.assert_array_equal(resultado.previsoes[motor.PERSISTENCIA], base_2024.loc[teste.index, motor.ALVO])
+
 
 def executar_avaliacao(base, cenario, metodo, modelos):
     plano = plano_academico(base, cenario, metodo)
@@ -291,14 +339,17 @@ def exportar_resultados(destino):
         ("validacao_cruzada.csv", "Cruzada A", motor.COMPLETAS, motor.SIMPLES, motor.VARIAVEIS),
         ("validacao_aninhada.csv", "Aninhada A", motor.COMPLETAS, motor.ANINHADA, motor.VARIAVEIS),
         ("cenario_b.csv", "80/20 B", motor.AMPLIADA, motor.TESTE, ("M2",)),
+        ("validacao_municipios.csv", "Municípios A", motor.COMPLETAS, motor.GEOGRAFICA, motor.VARIAVEIS),
+        ("validacao_temporal.csv", "Temporal 2024–2025", motor.COMPLETAS, motor.TEMPORAL, motor.VARIAVEIS),
     ):
         r = executar_avaliacao(base, cenario, metodo, modelos)
         resumo = pd.concat([r.ranking, r.referencias]).reset_index().assign(protocolo=nome)
         metricas.append(resumo)
         previsoes = r.previsoes.reset_index().assign(protocolo=nome)
         campos = ["protocolo", "divisao", "codigo_escola", "escola", "municipio", motor.ALVO]
-        if metodo == motor.ANINHADA:
-            r.selecao_interna.to_csv(destino / "selecao.csv", index=False)
+        if not r.selecao_interna.empty:
+            selecao = "selecao_municipios.csv" if metodo == motor.GEOGRAFICA else "selecao.csv"
+            r.selecao_interna.to_csv(destino / selecao, index=False)
             previsoes["escolha_interna"] = previsoes["divisao"].map(
                 r.selecao_interna.set_index("Divisão externa")["Selecionado"]
             )

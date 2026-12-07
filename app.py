@@ -21,6 +21,8 @@ PROTOCOLOS = {
     motor.TESTE: "Teste 80/20",
     motor.SIMPLES: "Validação cruzada de 5 divisões",
     motor.ANINHADA: "Validação aninhada (histórica)",
+    motor.GEOGRAFICA: "Municípios fora do treino",
+    motor.TEMPORAL: "Previsão retrospectiva 2024 → 2025",
 }
 ss = st.session_state
 
@@ -30,7 +32,8 @@ def rotulo_no(tipo, config):
         "dados": "UEG · Goiás 2025" if config.get("fonte") == "ueg" else "CSV local",
         "preparar": "Cenário A" if config.get("cenario") == motor.COMPLETAS else "Cenário B",
         "avaliar": {motor.TESTE: "Teste 80/20", motor.SIMPLES: "Cruzada · 5 divisões",
-                    motor.ANINHADA: "Aninhada · 5 × 4"}.get(config.get("metodo")),
+                    motor.ANINHADA: "Aninhada · 5 × 4", motor.GEOGRAFICA: "Por município · 5 × 4",
+                    motor.TEMPORAL: "Temporal · 2024 → 2025"}.get(config.get("metodo")),
         "resultados": "MAE, RMSE e R²",
     }
     if tipo == "modelo":

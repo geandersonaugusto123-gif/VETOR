@@ -78,6 +78,14 @@ async function main() {
       await clicar(painel.getByTestId("stSelectbox").filter({hasText:campo}).getByRole("combobox"));
       await clicar(page.getByRole("option", {name:opcao,exact:true}));
     };
+    const buscarEscola = async (campo, busca, nome) => {
+      const caixa = inspecao.getByTestId("stSelectbox").filter({hasText:campo});
+      const buscaCaixa = caixa.getByRole("combobox");
+      await clicar(buscaCaixa);
+      await buscaCaixa.fill(busca);
+      await clicar(page.getByRole("option", {name:nome}));
+      await caixa.getByText(nome).waitFor();
+    };
     const selecionar = async (id, texto) => {
       const alvo=painel.getByText(texto,{exact:true}).first();
       for(let tentativa=0; tentativa<5; tentativa++){
@@ -88,11 +96,23 @@ async function main() {
       await alvo.waitFor();
     };
     const executar = async (modelo, rmse, protocolo) => {
-      await clicar(page.getByRole("button", {name:"Executar fluxo",exact:true}));
+      const rotulo = inspecao.getByText(protocolo).first();
+      try {
+        const botao = page.getByRole("button", {name:"Executar fluxo",exact:true});
+        for (let tentativa = 0; tentativa < 3; tentativa++) {
+          await clicar(botao);
+          if (await rotulo.waitFor({timeout:8000}).then(() => true).catch(() => false)) break;
+        }
+        await rotulo.waitFor({timeout:4000});
+      } catch (erro) {
+        console.error(await painel.innerText().catch(() => "Sem painel de propriedades."));
+        console.error(await inspecao.innerText().catch(() => "Sem painel de inspeção."));
+        await page.screenshot({path:screenshot("falha_protocolo")});
+        throw erro;
+      }
+      await clicar(inspecao.getByRole("tab", {name:"Comparação", exact:true}));
       await inspecao.getByText("1. " + modelo,{exact:true}).waitFor({timeout:55000});
       await inspecao.getByText(rmse,{exact:true}).waitFor();
-      const rotulo = inspecao.getByText(protocolo).first();
-      await rotulo.waitFor();
       assert.equal(await inspecao.locator("table.dados").first().locator("tbody tr").count(), 5);
       console.log(await rotulo.innerText(), modelo, rmse);
     };
@@ -119,6 +139,9 @@ async function main() {
 
     await page.setViewportSize({width: 1500, height: 1200});
     await regiao("preparacao", inspecao.getByText(/excluídas adicionalmente por ausência da taxa inicial/), inspecao.getByText("Proteção contra vazamento",{exact:true}), inspecao);
+    await clicar(inspecao.getByText("Comparar registro original e preparado", {exact:true}));
+    await buscarEscola("Buscar escola na preparação", "Mara Rosa", /52007120.*Mara Rosa/);
+    await inspecao.getByText("Entradas disponíveis após a codificação", {exact:true}).waitFor();
     await selecionar("m3","Modelos");
     await clicar(painel.getByText("Configuração acadêmica",{exact:true}));
     await painel.getByText(/Mínimos quadrados ordinários/).waitFor();
@@ -156,8 +179,21 @@ async function main() {
     await regiao("erros", seletor, faixa, inspecao);
     console.log(await faixa.innerText());
 
+    await clicar(inspecao.getByRole("tab", {name:"Estimativa por escola", exact:true}));
+    await buscarEscola("Buscar escola avaliada", "52007120", /52007120.*Mara Rosa/);
+    await inspecao.getByText("43,464852 + 56,280559 + 1,416205 − 2,373058 ≈ 98,79%", {exact:true}).waitFor();
+    await inspecao.getByText("−1,21 p.p.", {exact:true}).waitFor();
+    const explicacao = inspecao.getByRole("tabpanel", {name:"Estimativa por escola"});
+    await explicacao.getByText("43,464852", {exact:true}).first().waitFor();
+    await registrar("estimativa_mara_rosa", explicacao);
+    await buscarEscola("Buscar escola avaliada", "JOBIM", /52053253.*JOBIM/);
+    await inspecao.getByText("43,464852 + 56,280559 − 0,618472 ≈ 99,13%", {exact:true}).waitFor();
+    await inspecao.getByText("+17,83 p.p.", {exact:true}).waitFor();
+    console.log("BUSCA E EQUAÇÃO: Mara Rosa 98,79%; Jataí 99,13%.");
+
     await selecionar("avaliador","Avaliação");
     await escolher("Protocolo","Validação cruzada de 5 divisões");
+    await no("avaliador").getByText("Cruzada · 5 divisões", {exact:true}).waitFor();
     await executar("M4","3,211",/Execução atual.*5 divisões.*680 escolas avaliadas/);
     await regiao("cruzada", inspecao.getByText(/Execução atual.*5 divisões.*680 escolas avaliadas/), inspecao.locator("table.dados").first(), inspecao);
     await resultados("Cruzada A");
@@ -173,9 +209,28 @@ async function main() {
     await painelRef.getByText("Escolha nas divisões internas",{exact:true}).waitFor();
     await painelRef.getByTestId("stDataFrame").locator("canvas").first().waitFor();
     await registrar("aninhada", painelRef);
+
+    await selecionar("avaliador", "Avaliação");
+    await escolher("Protocolo", "Municípios fora do treino");
+    await no("avaliador").getByText("Por município · 5 × 4", {exact:true}).waitFor();
+    await executar("M5", "3,493", /Execução atual.*por município.*850 escolas avaliadas/);
+    await resultados("Municípios A");
+    const partGeo = painelRef.locator("table.dados").nth(1);
+    const gruposEmComum = await partGeo.locator("tbody tr td:last-child").allTextContents();
+    assert.deepEqual(gruposEmComum.map(valor => valor.trim()), ["0", "0", "0", "0", "0"]);
+
+    await selecionar("avaliador", "Avaliação");
+    await escolher("Protocolo", "Previsão retrospectiva 2024 → 2025");
+    await no("avaliador").getByText("Temporal · 2024 → 2025", {exact:true}).waitFor();
+    await executar("M1", "5,079", /Execução atual.*temporal.*779 escolas avaliadas/);
+    await resultados("Temporal 2024–2025");
+    const partTemporal = painelRef.locator("table.dados").nth(1);
+    await partTemporal.getByText("790", {exact:true}).waitFor();
+    await partTemporal.getByText("779", {exact:true}).waitFor();
+    await painelRef.getByText("Taxa dos anos finais no ano anterior", {exact:true}).waitFor();
     assert.deepEqual(erros, []);
     assert.deepEqual(externos, []);
-    console.log("AUDITORIA OK, todos os seis arquivos registrados");
+    console.log("AUDITORIA OK: protocolos, cálculo por escola e diagnósticos conferidos.");
   } finally { await browser.close(); }
 }
 main().catch(e=>{ console.error(e); process.exitCode=1; });

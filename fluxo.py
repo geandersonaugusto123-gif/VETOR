@@ -97,6 +97,10 @@ def unico(pais, no, mensagem):
 
 
 def rotulo(tarefa):
+    if tarefa["metodo"] == motor.TEMPORAL:
+        return "Complementar · previsão retrospectiva de 2025"
+    if tarefa["metodo"] == motor.GEOGRAFICA and tarefa["original"]:
+        return "Complementar · municípios fora do treino"
     if not tarefa["original"]:
         return "Exploratório · CSV importado"
     if tarefa["cenario"] == motor.AMPLIADA:

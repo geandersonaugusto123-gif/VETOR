@@ -41,6 +41,8 @@ DETALHES = {
 
 
 def numero(valor, casas=2):
+    if valor == 0:
+        valor = 0.0
     return f"{valor:.{casas}f}".replace("-", "−").replace(".", ",")
 
 
@@ -179,6 +181,13 @@ def resumo_da_base(base):
         tabela(["Taxa", "Preenchidas", "Média", "Mediana", "Mínimo", "Máximo"], linhas)
 
 
+def selecionar_escola(escolas, rotulo):
+    opcoes = {codigo: f"{codigo} · {linha.escola} · {linha.municipio}"
+              for codigo, linha in escolas[["escola", "municipio"]].iterrows()}
+    return st.selectbox(rotulo, list(opcoes), index=None, format_func=opcoes.__getitem__,
+                        placeholder="Digite o nome, município ou código da escola")
+
+
 def preparacao(base, cenario):
     elegiveis, resumo = motor.preparar(base, cenario)
     excluidas = resumo["Total"] - resumo["Elegíveis"]
@@ -212,9 +221,10 @@ def preparacao(base, cenario):
         st.write("O modelo recebe apenas as entradas autorizadas. O alvo é separado das entradas. Códigos, nomes, ano e Ensino Médio ficam como metadados da base.")
     if not elegiveis.empty:
         with st.expander("Comparar registro original e preparado"):
-            posicao = st.number_input("Posição no conjunto elegível", 1, len(elegiveis), 1)
-            registro = elegiveis.iloc[[posicao - 1]]
-            st.caption(f"Escola {registro.index[0]} · {registro['escola'].iloc[0]}")
+            codigo = selecionar_escola(elegiveis, "Buscar escola na preparação")
+            if codigo is None:
+                return
+            registro = elegiveis.loc[[codigo]]
             categorias = [motor.LOCALIZACAO, motor.REDE, motor.INICIAL, motor.ALVO]
             st.dataframe(registro[categorias], hide_index=True, width="stretch")
             nomes = motor.ENTRADAS if cenario == motor.COMPLETAS else motor.PERFIL
@@ -277,16 +287,71 @@ def particoes(tarefa):
     plano = tarefa["plano"]
     linhas = [(n, len(treino), len(teste)) for n, (treino, teste) in enumerate(plano.divisoes, 1)]
     st.caption(tarefa["metodo"])
+    if tarefa["metodo"] == motor.GEOGRAFICA:
+        geografica = []
+        for n, indices in enumerate(plano.divisoes, 1):
+            treino, teste = plano.separar(*indices)
+            municipios_treino = set(treino[motor.MUNICIPIO])
+            municipios_teste = set(teste[motor.MUNICIPIO])
+            geografica.append((*linhas[n - 1], len(municipios_treino), len(municipios_teste),
+                               len(municipios_treino & municipios_teste)))
+        tabela(["Divisão", "Escolas no treino", "Escolas na avaliação", "Municípios no treino",
+                "Municípios na avaliação", "Municípios em comum"], geografica)
+        st.caption("Cinco divisões externas e quatro internas agrupadas por município. "
+                   "Cada escola é avaliada uma vez, com seu município inteiro fora do treino externo.")
+        return
     tabela(["Divisão", "Treino", "Avaliação"], linhas)
     if tarefa["metodo"] == motor.ANINHADA:
         st.caption("Cada treino externo usa quatro divisões internas para selecionar pelo menor RMSE.")
+    if tarefa["metodo"] == motor.TEMPORAL:
+        st.caption("Treino: entradas de 2023 e alvo de 2024. Avaliação: entradas de 2024 e alvo de 2025. "
+                   "Vinculação pelo código escolar. Uma escola pode aparecer nos dois períodos.")
+
+
+def estimativa_por_escola(resultado, tarefa):
+    prognosticos = resultado.previsoes
+    codigo = selecionar_escola(prognosticos, "Buscar escola avaliada")
+    if codigo is None:
+        return
+    modelos = list(resultado.ranking.index)
+    modelo = st.selectbox("Modelo para explicar", modelos,
+                         index=modelos.index("M3") if "M3" in modelos else 0)
+    escola = prognosticos.loc[codigo]
+    observada, estimada = escola[motor.ALVO], escola[modelo]
+    divisao = int(escola["divisao"])
+    treino, teste = tarefa["plano"].separar(*tarefa["plano"].divisoes[divisao - 1])
+    st.caption(f"{modelo} · Divisão {divisao} · {inteiro(len(treino))} escolas de treino "
+               f"· {inteiro(len(teste))} escolas de avaliação nessa divisão.")
+    if tarefa["metodo"] == motor.TEMPORAL:
+        st.caption("Entradas da escola em 2024 e taxa observada dos anos finais em 2025.")
+    erro = estimada - observada
+    erro_exibido = f"{'+' if erro > 0 else ''}{numero(erro)} p.p."
+    for coluna, rotulo, valor in zip(st.columns(3), ("Taxa observada", "Estimativa", "Erro com sinal"),
+                                      (f"{numero(observada)}%", f"{numero(estimada)}%", erro_exibido), strict=True):
+        coluna.metric(rotulo, valor)
+
+    termos = motor.explicar_estimativa(resultado, modelo, codigo)
+    if termos is None:
+        st.caption(DETALHES[modelo][0])
+        return
+    rotulos = {motor.INICIAL: "Taxa dos anos iniciais (%)", "R": "R · Rural", "M": "M · Municipal",
+               "P": "P · Privada", "F": "F · Federal"}
+    st.markdown("**Como o modelo calculou esta estimativa**")
+    tabela(termos.columns, [(rotulos.get(entrada, entrada), numero(valor), numero(coef, 6), numero(parte, 6))
+                             for entrada, valor, coef, parte in termos.itertuples(index=False, name=None)])
+    intercepto, *contribuicoes = termos["Contribuição (p.p.)"]
+    parcelas = "".join(f" {'+' if parte > 0 else '−'} {numero(abs(parte), 6)}"
+                       for parte in contribuicoes if parte != 0)
+    st.write(f"**{numero(intercepto, 6)}{parcelas} ≈ {numero(estimada)}%**")
+    st.caption("Os coeficientes foram ajustados no treino desta divisão. Cada contribuição é o valor da entrada "
+               "multiplicado pelo seu coeficiente. A tabela arredonda os termos para leitura.")
 
 
 def resultados(resultado, tarefa):
     ranking = resultado.ranking
     prognosticos = resultado.previsoes
     st.caption(f"Execução atual · {tarefa['metodo']} · {inteiro(len(prognosticos))} escolas avaliadas")
-    resumo, diagnostico = st.tabs(["Comparação", "Diagnóstico por escola"])
+    resumo, diagnostico, estimativa = st.tabs(["Comparação", "Diagnóstico por escola", "Estimativa por escola"])
     with resumo:
         with st.container(key="melhores"):
             melhores(ranking)
@@ -304,6 +369,8 @@ def resultados(resultado, tarefa):
         with st.expander("Referências estatísticas e partições"):
             tabela_metricas(resultado.referencias)
             st.caption("A média e a mediana usam apenas o alvo das escolas de treino da divisão.")
+            if tarefa["metodo"] == motor.TEMPORAL:
+                st.caption("A referência histórica repete a taxa dos anos finais da própria escola em 2024.")
             particoes(tarefa)
             if not resultado.selecao_interna.empty:
                 st.markdown("**Escolha nas divisões internas**")
@@ -325,8 +392,10 @@ def resultados(resultado, tarefa):
         if not baixas.empty:
             st.caption(f"Taxa observada abaixo de 90% · {inteiro(len(baixas))} escolas · MAE {numero(baixas.mean())} p.p.")
         erros_atuais(resultado, modelo, residuos)
-    st.caption(
-        "Na base UEG, a estimativa se refere ao mesmo ano dos dados, 2025. As taxas se concentram perto de 100%, "
-        "e algumas escolas apresentam erros elevados. Modelos lineares podem estimar fora de 0–100%. "
-        "Prever anos futuros ou demonstrar efeitos causais exigiria outras evidências."
-    )
+    with estimativa:
+        estimativa_por_escola(resultado, tarefa)
+    periodo = ("A validação temporal é retrospectiva: usa dados de 2024 para estimar 2025."
+               if tarefa["metodo"] == motor.TEMPORAL else
+               "Na base UEG, a estimativa deste protocolo se refere ao próprio ano dos dados: 2025.")
+    st.caption(f"{periodo} As taxas se concentram perto de 100%, e algumas escolas apresentam erros elevados. "
+               "Modelos lineares podem estimar fora de 0–100%. A avaliação descreve desempenho preditivo.")
