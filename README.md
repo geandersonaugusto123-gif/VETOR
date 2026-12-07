@@ -2,6 +2,8 @@
 
 O VETOR estima a taxa de aprovação do 6º ao 9º ano em escolas de Goiás usando indicadores de 2025. Na bancada visual, é possível conectar modelos, executar os protocolos de avaliação e inspecionar as diferenças entre as taxas estimadas e observadas.
 
+Além da análise principal com dados de 2025, o VETOR avalia o desempenho em municípios reservados para teste e usa dados históricos de 2023 e 2024 para testar a estimativa da aprovação de 2025.
+
 Projeto Integrador da disciplina de Inteligência Artificial, curso de Sistemas de Informação da Universidade Estadual de Goiás (UEG), Unidade Universitária de Trindade.
 
 [Ler o relatório final (PDF)](Projeto%20Integrador%20de%20IA%20-%20Educa%C3%A7%C3%A3o.pdf)
