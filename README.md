@@ -10,6 +10,27 @@ Projeto Integrador da disciplina de Inteligência Artificial, curso de Sistemas 
 
 ![Bancada do VETOR com os cinco modelos conectados à avaliação](prints/fluxo.png)
 
+## Sobre o projeto
+
+Os indicadores de rendimento escolar auxiliam no acompanhamento das instituições de ensino e no planejamento educacional. A taxa de aprovação também constitui um dos componentes utilizados no cálculo do Índice de Desenvolvimento da Educação Básica (IDEB).
+
+O problema investigado neste projeto é:
+
+> Como utilizar características das escolas e indicadores educacionais disponíveis para estimar a taxa de aprovação dos anos finais do Ensino Fundamental?
+
+O VETOR permite investigar esse problema por meio de uma bancada visual, na qual é possível conectar modelos de aprendizado de máquina, executar experimentos, comparar métricas e analisar as diferenças entre as taxas estimadas e observadas.
+
+A proposta não é substituir os indicadores oficiais, calcular o IDEB ou determinar as causas do rendimento escolar, mas investigar a capacidade e as limitações dos modelos como ferramentas de apoio à análise educacional.
+
+## Objetivos
+
+- Investigar a relação entre características escolares e taxas de aprovação.
+- Comparar diferentes técnicas de regressão.
+- Avaliar a influência dos atributos utilizados nas estimativas.
+- Identificar discrepâncias entre valores observados e estimados.
+- Investigar a capacidade de generalização geográfica e temporal.
+- Disponibilizar um ambiente visual para reprodução dos experimentos.
+
 ## Executar no Windows
 
 1. Clone este repositório ou baixe e extraia o ZIP em **Code → Download ZIP**.
