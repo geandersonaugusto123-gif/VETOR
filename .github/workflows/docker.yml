@@ -1,0 +1,68 @@
+name: Build and Publish VETOR
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  IMAGE_NAME: ghcr.io/geandersonaugusto123-gif/vetor
+
+jobs:
+  build-test-publish:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build Docker image
+        run: |
+          docker build \
+            --label org.opencontainers.image.source=https://github.com/${{ github.repository }} \
+            -t "$IMAGE_NAME:latest" .
+
+      - name: Run Python tests
+        run: |
+          docker run --rm "$IMAGE_NAME:latest" \
+            python -X utf8 testes.py
+
+      - name: Test application startup
+        run: |
+          docker run -d --name vetor-test \
+            -p 8501:8501 "$IMAGE_NAME:latest"
+
+          for i in $(seq 1 60); do
+            if curl -fsS http://localhost:8501/_stcore/health; then
+              docker stop vetor-test
+              exit 0
+            fi
+            sleep 2
+          done
+
+          docker logs vetor-test
+          docker stop vetor-test
+          exit 1
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish Docker image
+        run: |
+          docker push "$IMAGE_NAME:latest"
+
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            docker tag "$IMAGE_NAME:latest" "$IMAGE_NAME:$GITHUB_REF_NAME"
+            docker push "$IMAGE_NAME:$GITHUB_REF_NAME"
+          fi
